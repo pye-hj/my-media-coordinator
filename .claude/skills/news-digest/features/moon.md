@@ -20,11 +20,3 @@ python3 .claude/skills/news-digest/features/moon.py YYYY-MM-DD
 
 - 標準出力の `<section class="feature moon">…</section>` を、手を加えずにダイジェストに入れる。
 - 終了コード 2 は引数の誤り。日付を直して1度だけやり直す。
-
-## issue の本文
-
-断片の `.summary` の行（例：`🌓 月齢 7.9　上弦の月`）から絵文字を除いた形で、対象期間の次の行に書く。
-
-```markdown
-月齢: 7.9（上弦の月）
-```
