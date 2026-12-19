@@ -143,7 +143,9 @@ git push origin HEAD:main
 bash .claude/skills/news-digest/create-issue.sh YYYY-MM-DD
 ```
 
-スクリプトはラベル `digest` を（無ければ）作り、issue を立て、`digests/YYYY/MM/YYYY-MM-DD.html` を artifact として添付して、issue の URL を出力する。終了コードは 0（成功）、1（issue を作れなかった）、2（issue は作れたが artifact を作れなかった）。
+スクリプトはラベル `digest` を（無ければ）作り、issue を立て、`digests/YYYY/MM/YYYY-MM-DD.html` を artifact として添付して、issue の URL を出力する。終了コードは 0（成功）、1（issue を作れなかった）、2（issue は作れたが artifact を作れなかった）、3（一部のリンクを外して artifact を添付した）。
+
+GitHub のコンテンツフィルタは、artifact の中の URL を拒否することがある（長い URL が拒否された例がある）。拒否されたときは何も投稿されないので、スクリプトは送信用の写しで拒否されたリンクを1本ずつ外し（リンク文字は残す）、送り直す。コミット済みの HTML はリンクのまま残る。
 
 issue のタイトルは、スクリプトが `profile.md` の `## issue` 節の `- タイトル:` 行を書式として作る（`{yyyy}` `{mm}` `{dd}` `{m}` `{d}` を日付に置き換える。行が無い・空なら `今日のニュース：{yyyy}年{mm}月{dd}日`）。タイトルを自分で決めたり、スクリプトに渡したりしない。
 
@@ -160,6 +162,7 @@ issue のタイトルは、スクリプトが `profile.md` の `## issue` 節の
 - ダイジェストは手順7でコミット済みなので、この手順で失敗しても実行全体は失敗にしない。
 - issue を作れなかった場合（終了コード 1）は、エラー内容を報告して終了する。
 - artifact を作れなかった場合（終了コード 2）は、issue はそのまま残し（要点とファイルへのリンクは読める）、issue の URL とエラー内容を報告する。
-- やり直しは繰り返さない。issue は close しない（読んだらユーザーが close する）。
+- リンクを外して添付した場合（終了コード 3）は、成功として扱う。外した URL（標準エラーに出る）を最後の報告に含める。
+- スクリプトを実行し直さない（issue が二重にできる）。issue は close しない（読んだらユーザーが close する）。
 
 最後に、作成したファイルのパス、話題の数・出典の数、issue の URL を1〜2行で報告する。
