@@ -6,6 +6,7 @@
 #   ラベルは digest に加え、同じ節の `- ラベル（<曜日>）: ...` のうちその日の曜日のものを付ける（無ければ digest だけ）。
 # gh api を直接呼ぶと環境によって承認待ちで止まるため、この1本にまとめて .claude/settings.json で実行を許可している。
 # 終了コード: 0 成功（issue URL を出力） / 1 issue 作成失敗 / 2 issue は作成済みで artifact 失敗（issue URL を出力）
+#   / 3 フィルタに拒否されたリンクを外して artifact を添付した（issue URL を出力し、外した URL を標準エラーに出す）
 set -euo pipefail
 
 DATE="${1:-}"
@@ -88,11 +89,54 @@ if ! N=$(gh api "repos/$R/issues" -f title="$TITLE" -F body=@"$BODY_FILE" "${LAB
 fi
 URL="https://github.com/$R/issues/$N"
 
-if ! gh api -H "X-GitHub-Api-Version: 2026-03-10" "repos/$R/issues/$N/artifacts" \
-  -f name="ダイジェスト $DATE" -F body=@"$HTML_FILE" -f type=embedded_html >/dev/null; then
-  echo "$URL"
-  echo "error: artifact を作成できませんでした（issue は作成済み）" >&2
-  exit 2
-fi
+# artifact の添付。コンテンツフィルタが「At or after line N ... a URL that isn't allowed」で拒否したときは、
+# 送信用の写し（.tmp/）で N 行目以降の最初の外部リンクを外し（リンク文字は残す）、送り直す。
+# 拒否されたときは何も投稿されないので、送り直しで artifact が重複することはない。コミット済みの HTML は変えない。
+# どの URL が拒否されるかは事前に分からない（長い URL が拒否された例がある）ので、指摘された位置から1本ずつ外す。
+ART_FILE=".tmp/digest-artifact-$DATE.html"
+trap 'rm -f "$BODY_FILE" "$ART_FILE"' EXIT
+cp "$HTML_FILE" "$ART_FILE"
+REMOVED=()
+MAX_REMOVE=10
+while :; do
+  if ERR=$(gh api -H "X-GitHub-Api-Version: 2026-03-10" "repos/$R/issues/$N/artifacts" \
+    -f name="ダイジェスト $DATE" -F body=@"$ART_FILE" -f type=embedded_html 2>&1 >/dev/null); then
+    break
+  fi
+  LINE=$(printf '%s\n' "$ERR" | sed -nE "s/.*At or after line ([0-9]+), the artifact contains a URL that isn't allowed.*/\1/p" | head -n 1)
+  GONE=""
+  if [ -n "$LINE" ] && [ ${#REMOVED[@]} -lt $MAX_REMOVE ]; then
+    # N 行目以降で最初の <a href="http(s)://..."> を外し、外した URL を出力する（無ければ何も出さない）
+    GONE=$(python3 - "$ART_FILE" "$LINE" <<'EOF'
+import re, sys
+path, line = sys.argv[1], int(sys.argv[2])
+with open(path, encoding="utf-8") as f:
+    text = f.read()
+start = sum(len(l) for l in text.splitlines(keepends=True)[: max(line - 1, 0)])
+m = re.compile(r'<a\s[^>]*?href="(https?://[^"]*)"[^>]*>(.*?)</a>', re.S).search(text, start)
+if m:
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text[: m.start()] + m.group(2) + text[m.end():])
+    print(m.group(1))
+EOF
+    )
+  fi
+  if [ -z "$GONE" ]; then
+    printf '%s\n' "$ERR" >&2
+    echo "$URL"
+    if [ ${#REMOVED[@]} -gt 0 ]; then
+      echo "error: リンクを ${#REMOVED[@]} 本外しても artifact を作成できませんでした（issue は作成済み）" >&2
+    else
+      echo "error: artifact を作成できませんでした（issue は作成済み）" >&2
+    fi
+    exit 2
+  fi
+  REMOVED+=("$GONE")
+done
 
 echo "$URL"
+if [ ${#REMOVED[@]} -gt 0 ]; then
+  echo "warning: コンテンツフィルタに拒否されたリンクを外して artifact を添付しました（コミット済みの HTML ではリンクのまま）:" >&2
+  printf '  %s\n' "${REMOVED[@]}" >&2
+  exit 3
+fi
