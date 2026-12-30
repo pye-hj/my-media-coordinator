@@ -82,10 +82,36 @@ if [ -n "$TOPIC_LABEL" ] && [ "$TOPIC_LABEL" != digest ]; then
   LABEL_ARGS+=(-f "labels[]=$TOPIC_LABEL")
 fi
 
+# issue を作る前の最新の番号（PR も含む。1件も無ければ 0）。作成の応答が欠けたときに、この実行で作られた issue を見分けるのに使う。
+BEFORE=$(gh api "repos/$R/issues?state=all&sort=created&direction=desc&per_page=1" --jq '.[0].number // 0' 2>/dev/null) || BEFORE=""
+
+# この実行で作られた issue（BEFORE より番号が大きく、タイトルが同じもの）の番号を出力する。無ければ何も出さない。
+find_created_issue() {
+  local try
+  [[ "$BEFORE" =~ ^[0-9]+$ ]] || return 0
+  for try in 1 2 3; do
+    sleep 2 # 作成直後は一覧に出ないことがある
+    gh api "repos/$R/issues?state=all&labels=digest&sort=created&direction=desc&per_page=20" \
+      --jq '.[] | select(.pull_request == null) | "\(.number)\t\(.title)"' 2>/dev/null |
+      T="$TITLE" B="$BEFORE" awk -F '\t' '
+        $1 + 0 > ENVIRON["B"] + 0 && !n { t = $0; sub(/^[0-9]+\t/, "", t); if (t == ENVIRON["T"]) n = $1 }
+        END { if (n) print n; exit !n }
+      ' && return 0
+  done
+  return 0
+}
+
 # ラベルは作成と同時に付ける（後から付けると、Slack のラベル絞り込みで opened の通知が流れないことがある）
-if ! N=$(gh api "repos/$R/issues" -f title="$TITLE" -F body=@"$BODY_FILE" "${LABEL_ARGS[@]}" --jq .number); then
-  echo "error: issue を作成できませんでした" >&2
-  exit 1
+# issue ができていても、GitHub の応答が欠けて gh が失敗することがある（「unexpected end of JSON input」）。
+# 番号を受け取れなかったときは、作り直さずに（二重になる）、できている issue を探して続ける。
+N=$(gh api "repos/$R/issues" -f title="$TITLE" -F body=@"$BODY_FILE" "${LABEL_ARGS[@]}" --jq .number) || N=""
+if [[ ! "$N" =~ ^[0-9]+$ ]]; then
+  N=$(find_created_issue)
+  if [ -z "$N" ]; then
+    echo "error: issue を作成できませんでした" >&2
+    exit 1
+  fi
+  echo "warning: issue 作成の応答を読めませんでしたが、issue #$N ができていたので続けます" >&2
 fi
 URL="https://github.com/$R/issues/$N"
 
@@ -101,6 +127,12 @@ MAX_REMOVE=10
 while :; do
   if ERR=$(gh api -H "X-GitHub-Api-Version: 2026-03-10" "repos/$R/issues/$N/artifacts" \
     -f name="ダイジェスト $DATE" -F body=@"$ART_FILE" -f type=embedded_html 2>&1 >/dev/null); then
+    break
+  fi
+  # 添付できていても応答が欠けることがあるので、失敗の扱いにする前に確かめる（送り直すと二重になる）
+  COUNT=$(gh api -H "X-GitHub-Api-Version: 2026-03-10" "repos/$R/issues/$N/artifacts" --jq length 2>/dev/null) || COUNT=""
+  if [[ "$COUNT" =~ ^[1-9][0-9]*$ ]]; then
+    echo "warning: artifact 添付の応答を読めませんでしたが、添付はできていました" >&2
     break
   fi
   LINE=$(printf '%s\n' "$ERR" | sed -nE "s/.*At or after line ([0-9]+), the artifact contains a URL that isn't allowed.*/\1/p" | head -n 1)
